@@ -421,10 +421,12 @@ class HomeSales:
         placed, amount = sale.items, sale.amount
         used, limit = sale.weekly
         expected = used + amount
+        credited = ((expected, limit), (min(expected, limit), limit))
         icons = []
         submitted = False
         confirming = False
         settling = False
+        obscured = False
         credited_at = None
         credited_weekly = None
         next_input = 0.0
@@ -459,8 +461,10 @@ class HomeSales:
             weekly = _weekly(task, image)
             if submitted and weekly and weekly != sale.weekly:
                 # 收入和空箱可能分帧更新。出现任一结算迹象就停止提交，继续核验。
-                settling = True
-            if submitted and weekly in ((expected, limit), (min(expected, limit), limit)) and _cart(task, image, {}, 0):
+                # 其他读数可能是弹窗淡入时的误读，只停止点击出售。
+                obscured = True
+                settling = settling or weekly in credited
+            if submitted and weekly in credited and _cart(task, image, {}, 0):
                 # 收入可能先更新，再显示「获得」。关闭后仍须重新验证空箱和同一笔周收入。
                 if credited_at is None or credited_weekly != weekly:
                     credited_at = now
@@ -479,9 +483,16 @@ class HomeSales:
                 settling = True
                 continue
             if mode != sale.custom or view.quantity_open(image) or not weekly or not _cart(task, image, placed, amount):
-                settling = submitted
-                if not submitted:
+                if submitted:
+                    # 确认框淡入时也会读不清货箱。停止点击出售，但仍处理紧接着出现的确认框。
+                    obscured = True
+                    settling = settling or _cart(task, image, {}, 0)
+                else:
                     icons = []
+                continue
+            if obscured:
+                # 画面恢复却没有确认框，无法判断期间发生了什么，不再处理后来的确认框。
+                settling = True
                 continue
             if weekly != sale.weekly:
                 raise HomeReadError("Weekly income changed during sale")

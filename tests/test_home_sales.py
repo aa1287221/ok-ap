@@ -718,6 +718,37 @@ class HomeSalesTests(_Storage):
         with self.assertRaises(HomeReadError):
             market.check_pending("jp:")
 
+    def test_dialog_fade_in_still_confirms_once_without_resubmitting(self):
+        fade = cv2.GaussianBlur(self.one, (0, 0), 3)
+        self.assertIsNotNone(view.sale_mode(fade))
+        self.assertFalse(_cart(self.task, fade, self.single.items, self.single.amount))
+        before, after = self.single.weekly, (25, 10_000_000)
+        for misread in (None, before, (7, 10_000_000)):
+            with self.subTest(weekly=misread):
+                self.inputs.clear()
+                self.replay(*[self.one] * 2, fade, self.prompt, *[self.prompt_checked] * 2, self.one, *[self.done] * 3)
+                with patch("src.home.sales._weekly", side_effect=[before, before, misread, before, *[after] * 3]):
+                    self.assertEqual(self.sales._submit("jp:", self.day(), self.single), 25)
+                self.assertEqual(self.inputs[:2], [(1582, 875), FeatureList.dialog_remember_uncheck.value])
+                self.assertEqual(set(self.inputs[2:]), {FeatureList.confirm_button_2.value})
+                market.check_pending("jp:")
+
+    def test_dialog_after_settlement_evidence_is_never_confirmed(self):
+        before = self.single.weekly
+        for frame, weekly in ((self.empty, before), (self.one, (25, 10_000_000))):
+            with self.subTest(weekly=weekly):
+                self.inputs.clear()
+                self.pending.unlink(missing_ok=True)
+                self.replay(self.one, self.one, frame, self.prompt, self.prompt)
+                with (
+                    patch("src.home.sales._weekly", side_effect=[before, before, weekly]),
+                    self.assertRaises(HomeReadError),
+                ):
+                    self.sales._submit("jp:", self.day(), self.single)
+                self.assertEqual(self.inputs, [(1582, 875)])
+                with self.assertRaises(HomeReadError):
+                    market.check_pending("jp:")
+
     def test_weekly_limit_and_input_exception(self):
         self.replay(self.one, self.one)
         with patch("src.home.sales._weekly", return_value=(99, 100)), self.assertRaises(HomeReadError):
