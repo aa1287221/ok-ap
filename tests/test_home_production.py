@@ -1,3 +1,4 @@
+import itertools
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -681,10 +682,10 @@ class ProductionPanelTests(unittest.TestCase):
         self.task.send_key = Mock()
         panel.has_red_ingredient_count = Mock(return_value=False)
         panel._quantity = lambda frame: frame
-        self.task.active_time = Mock(side_effect=[0, 0, 0.2, 1, 1, 1.1, 2, 2, 2.1, 3, 3])
-        self.task.loop = Mock(return_value=[1, 1, 1, 2, 2, 2, 2, 12, 12])
+        self.task.active_time = Mock(side_effect=[0, 0, 0.2, 1, 1, 1.1])
+        self.task.loop = Mock(return_value=[1, 1, 2, 2, 12, 12])
         self.assertEqual(panel._quantity_preview(lambda _: True, 12), (12, 12))
-        self.assertEqual([c.args[0] for c in self.task.send_key.call_args_list], ["1", "2", "enter"] * 4)
+        self.assertEqual([c.args[0] for c in self.task.send_key.call_args_list], ["1", "2", "enter"] * 2)
         self.assertTrue(all(c.kwargs.get("after_sleep") == 0.15 for c in self.task.click.call_args_list))
         self.assertTrue(
             all(c.kwargs.get("after_sleep") == 0.05 for c in self.task.send_key.call_args_list if c.args[0] != "enter")
@@ -696,6 +697,20 @@ class ProductionPanelTests(unittest.TestCase):
         self.task.loop = Mock(return_value=[3] * 10)
         with self.assertRaises(HomeReadError):
             panel._quantity_preview(lambda _: True, 5)
+
+    def test_swallowed_digits_fall_back_to_quantity_buttons(self):
+        panel = self.worker
+        self.task.sleep = Mock()
+        self.task.click = Mock(return_value=True)
+        self.task.send_key = Mock(return_value=True)
+        panel.has_red_ingredient_count = Mock(return_value=False)
+        panel._quantity = lambda frame: frame
+        self.task.active_time = Mock(side_effect=itertools.count())
+        # Typed digits never land, so only the buttons change the quantity.
+        self.task.loop = Mock(side_effect=[[1] * 10, [1, 1, 2, 2]])
+        self.assertEqual(panel._quantity_preview(lambda _: True, 2), (2, 2))
+        self.assertEqual([c.args[0] for c in self.task.send_key.call_args_list], ["2", "enter"] * 2)
+        self.assertEqual(self.task.click.call_args.args, (0.835, 0.762))
 
     def test_red_counts_confirm_shortage_without_reading_or_changing_quantity(self):
         panel = self.worker

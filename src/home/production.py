@@ -41,6 +41,7 @@ QUANTITY_ROW_Y = 0.762
 PICKER_USE_POS: tuple[float, float] = (0.729, 0.694)
 PICKER_CLOSE_POS: tuple[float, float] = (0.822, 0.264)
 MAX_RECIPE_SCROLLS = 18
+MAX_TYPED_QUANTITY_ATTEMPTS = 2
 SCROLL_AFTER_SLEEP = 0.0
 SCROLL_SETTLE_SECONDS = 0.18
 SCROLL_MIN_WAIT = 0.36
@@ -503,13 +504,19 @@ class ProductionPanel:
         """少输一位、失焦或吞回车都会留下旧值。每次重新聚焦并输入整个数量。"""
         if limit is not None and isinstance(self.task.executor.interaction, CloudInteraction):
             return self._cloud_quantity(verify, limit)
-        previous = entered_from = None
+        previous = entered_from = last_frame = None
         retry_at = 0.0
+        attempts = 0
+        seen = "no matching panel"
         for frame in self.task.loop(8, raise_if_time_out=False):
             if frame is None or not verify(frame):
                 previous = None
+                last_frame = frame if frame is not None else last_frame
+                seen = "no matching panel"
                 continue
+            last_frame = frame
             number = 0 if self.has_red_ingredient_count(frame) else self._quantity(frame)
+            seen = f"quantity={number}"
             if number is None:
                 previous = None
                 continue
@@ -523,6 +530,11 @@ class ProductionPanel:
                     if not all(digit in digits for digit in str(number)):
                         return frame, number
             if limit is not None and number and number != limit and self.task.active_time() >= retry_at:
+                if attempts >= MAX_TYPED_QUANTITY_ATTEMPTS:
+                    # Typed digits may never reach the field. The buttons need no keyboard focus.
+                    self.task.log_info(f"Typed quantity {limit} was not accepted ({seen}), using the buttons")
+                    return self._cloud_quantity(verify, limit)
+                attempts += 1
                 entered_from = None
                 # 点击后先等输入框完成聚焦并全选旧值，避免首个数字抢在焦点切换前被吞；
                 # 再结合回车后等待越过约 0.5s 的点击星光涟漪，避免残影拉低 OCR 置信度。
@@ -536,6 +548,10 @@ class ProductionPanel:
             else:
                 previous = number
                 self.task.sleep(0.1)
+        # The panel closes before the task-level screenshot, so keep the evidence here.
+        self.task.log_warning(f"Production quantity preview failed: requested={limit}, {seen}, typed={attempts}")
+        if last_frame is not None:
+            self.task.screenshot("QuantityPreviewFailed", frame=last_frame)
         raise HomeReadError("Could not verify production quantity preview")
 
     def start_batch(
