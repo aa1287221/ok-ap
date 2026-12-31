@@ -33,6 +33,7 @@ from src.image.home_inventory import (
 )
 from src.image.home_items import reference_frame
 from src.image.stability import RegionSettle
+from src.interaction.mouse import InputFocusError, cursor_position
 
 COMPASS_NAMES = {1830001: "praise_compass", 1830002: "fertility_compass"}
 PARTICLE_DISMISS_POS = (1912, 1072)
@@ -42,6 +43,8 @@ SCROLL_CHUNK_TICKS = 4
 SCROLL_CHUNK_SLEEP = 0.06
 SCROLL_BOUNCE_MIN_RATIO = 0.12
 SCROLL_MIN_WAIT = 0.36
+POINTER_IDLE_SECONDS = 0.5
+POINTER_IDLE_TIMEOUT = 10.0
 
 
 class HomeInventory:
@@ -77,14 +80,33 @@ class HomeInventory:
             yield page
 
     def _scroll_page(self, ticks: int, *, after_sleep: float) -> None:
-        self.task.scroll_relative(
-            0.42,
-            0.65,
-            -ticks,
-            after_sleep=after_sleep,
-            step=SCROLL_CHUNK_TICKS,
-            step_sleep=SCROLL_CHUNK_SLEEP,
-        )
+        try:
+            self.task.scroll_relative(
+                0.42,
+                0.65,
+                -ticks,
+                after_sleep=after_sleep,
+                step=SCROLL_CHUNK_TICKS,
+                step_sleep=SCROLL_CHUNK_SLEEP,
+            )
+        except InputFocusError as exc:
+            # 用户可能已动过列表，恢复后不补滚。调用方重读画面，未移动时会按次数上限重试。
+            self._wait_pointer_idle(exc)
+
+    def _wait_pointer_idle(self, error: InputFocusError) -> None:
+        """等用户停下鼠标且画面仍在背包。无法确认时由恢复流程抛出原错误。"""
+        last: tuple[int, int] | None = None
+        since = 0.0
+
+        def ready(frame: MatLike) -> bool:
+            nonlocal last, since
+            position, now = cursor_position(), self.task.active_time()
+            if position is None or position != last:
+                last, since = position, now
+                return False
+            return now - since >= POINTER_IDLE_SECONDS and backpack_visible(reference_frame(frame))
+
+        self.task.recover_input_focus(error, ready, time_out=POINTER_IDLE_TIMEOUT)
 
     def _open(self) -> int | None:
         if not self.task.ui_ensure(page_menu):

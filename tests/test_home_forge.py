@@ -87,6 +87,7 @@ from src.image.home_inventory import (
     match_equip_slot,
 )
 from src.image.home_recipes import material_choice_info, material_slot_selected
+from src.interaction.mouse import InputFocusError
 from tests.test_home_fixtures import fixture_frame
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -673,6 +674,67 @@ class ForgeAutomationTests(unittest.TestCase):
         self.assertEqual(self.send_key_mock.call_args_list, [call("esc", after_sleep=0.4)] * 3)
         with self.assertRaises(ValueError):
             bag.scan_tabs({("equip", 99)})
+
+    def test_home_inventory_rereads_page_after_pointer_leaves_scroll_target(self) -> None:
+        page = fixture_frame("inventory.jpg", 167, 160)
+        bounced = page.copy()
+        bounced[241:912, 265:1310] = np.roll(page[241:912, 265:1310], -30, axis=0)
+        lost = InputFocusError("moved", hwnd=42, activate=False)
+        bag = HomeInventory(self.task)
+        pointer = [(5, 5), (9, 5)]
+
+        def recover(error, recognize, *, time_out):
+            self.assertIs(error, lost)
+            self.assertGreater(time_out, 1)
+            # 光标还在移动时不能重试，停稳 0.5 秒且仍在背包才放行。
+            self.assertFalse(recognize(page))
+            self.tick += 0.6
+            self.assertFalse(recognize(page))
+            self.tick += 0.3
+            self.assertFalse(recognize(page))
+            self.tick += 0.3
+            self.assertFalse(recognize(np.zeros_like(page)))
+            self.assertTrue(recognize(page))
+
+        self.task.recover_input_focus = Mock(side_effect=recover)
+
+        def scroll(*_args, **_kwargs):
+            if self.scroll_relative_mock.call_count == 1:
+                raise lost
+            self._replay_frames([bounced, page])
+
+        self.scroll_relative_mock.side_effect = scroll
+        self._replay_frames([page])
+        stock: Counter[int] = Counter()
+        with (
+            patch("src.home.inventory.recognize", return_value=["10"]) as recognize,
+            patch(
+                "src.home.inventory.cursor_position",
+                side_effect=lambda: pointer.pop(0) if len(pointer) > 1 else pointer[0],
+            ),
+        ):
+            bag._read_tab(33, page, {300000, 999999}, stock)
+        self.assertEqual(stock[300000], 10)
+        self.task.recover_input_focus.assert_called_once()
+        self.assertEqual(self.scroll_relative_mock.call_count, 2)
+        # 画面未变时只补滚，不把同一页当成新页重读。
+        self.assertEqual(recognize.call_count, 1)
+
+        # 光标一直被占用时仍按原次数上限停止。
+        self.scroll_relative_mock.reset_mock()
+        self.scroll_relative_mock.side_effect = lost
+        self.task.recover_input_focus = Mock()
+        self._replay_frames([page] * 60)
+        with patch("src.home.inventory.recognize", return_value=["10"]), self.assertRaises(HomeReadError):
+            bag._read_tab(33, page, {300000, 999999}, Counter())
+        self.assertEqual(self.scroll_relative_mock.call_count, 3)
+
+        # 无法恢复时保留原错误，不能吞掉。
+        self.scroll_relative_mock.reset_mock()
+        self.task.recover_input_focus = Mock(side_effect=lost)
+        with self.assertRaises(InputFocusError):
+            bag._scroll_page(8, after_sleep=0)
+        self.scroll_relative_mock.assert_called_once()
 
     def test_home_inventory_confirms_boundary_on_elastic_bounce_and_retries_swallowed_wheel(self) -> None:
 
