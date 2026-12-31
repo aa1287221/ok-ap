@@ -51,6 +51,7 @@ class HomeInventory:
     def __init__(self, task) -> None:
         self.task = task
         self._last_scroll_bounced = False
+        self._scroll_error: InputFocusError | None = None
         self._notice_seconds = 0.0
 
     def _scan_time(self) -> float:
@@ -80,6 +81,7 @@ class HomeInventory:
             yield page
 
     def _scroll_page(self, ticks: int, *, after_sleep: float) -> None:
+        self._scroll_error = None
         try:
             self.task.scroll_relative(
                 0.42,
@@ -92,6 +94,12 @@ class HomeInventory:
         except InputFocusError as exc:
             # 用户可能已动过列表，恢复后不补滚。调用方重读画面，未移动时会按次数上限重试。
             self._wait_pointer_idle(exc)
+            self._scroll_error = exc
+
+    def _require_continuous(self, overlaps: bool) -> None:
+        """滚动中断后列表可能被用户移动。与上一页没有重叠时抛出原错误，避免漏计或重复累计。"""
+        if self._scroll_error is not None and not overlaps:
+            raise self._scroll_error
 
     def _wait_pointer_idle(self, error: InputFocusError) -> None:
         """等用户停下鼠标且画面仍在背包。无法确认时由恢复流程抛出原错误。"""
@@ -283,14 +291,17 @@ class HomeInventory:
 
     def _read_tab(self, tab, image, wanted, stock):
         previous = None
+        seen: set[tuple[int, ...]] = set()
         ticks = 0
         misses = 0
         self._last_scroll_bounced = False
+        self._scroll_error = None
         for page in self._pages(45):
             signature = cv2.resize(image[235:919, 260:1320], (144, 90), interpolation=cv2.INTER_AREA)
             if previous is not None and cv2.absdiff(previous, signature).mean() < 1.5:
                 misses += 1
-                if self._last_scroll_bounced:
+                # 中断期间的回弹可能来自用户，不能当作已到底部。
+                if self._last_scroll_bounced and self._scroll_error is None:
                     return
                 if misses >= 3:
                     raise HomeReadError(f"Backpack tab {tab} did not move")
@@ -302,6 +313,9 @@ class HomeInventory:
             misses = 0
             previous = signature
             cells, ticks = grid(image, tab)
+            shown = {cell.items for cell in cells if len(cell.items) == 1}
+            self._require_continuous(not seen.isdisjoint(shown))
+            seen = shown
             pending = [c for c in cells if not wanted.isdisjoint(c.items)]
             counts = recognize(self.task, [cell.number(image) for cell in pending])
             for cell, text in zip(pending, counts, strict=True):
@@ -334,11 +348,13 @@ class HomeInventory:
         ticks = 0
         misses = 0
         self._last_scroll_bounced = False
+        self._scroll_error = None
         for page in self._pages(60):
             sig = equip_viewport_signature(image)
             if prev_sig is not None and cv2.absdiff(prev_sig, sig).mean() < 1.5:
                 misses += 1
-                if self._last_scroll_bounced:
+                # 中断期间的回弹可能来自用户，不能当作已到底部。
+                if self._last_scroll_bounced and self._scroll_error is None:
                     return totals
                 if misses >= 3:
                     raise HomeReadError(f"Equipment slot {slot} did not move")
@@ -349,11 +365,12 @@ class HomeInventory:
                 continue
             misses = 0
             rows = equip_rows(image)
-            if not rows:
-                return totals
             overlap_k = (
                 detect_overlap_rows(prev_image, prev_rows, image, rows) if prev_image is not None and prev_rows else 0
             )
+            self._require_continuous(overlap_k > 0)
+            if not rows:
+                return totals
             new_rows = rows[overlap_k:]
             for equip_id, count in match_equip_slot(image, slot, rows=new_rows).items():
                 totals[equip_id] += count

@@ -77,6 +77,7 @@ from src.image.home_inventory import (
     COLUMNS,
     EQUIP_TABS,
     TABS,
+    Cell,
     _equip_templates,
     active_equip_tab,
     active_tab,
@@ -735,6 +736,82 @@ class ForgeAutomationTests(unittest.TestCase):
         with self.assertRaises(InputFocusError):
             bag._scroll_page(8, after_sleep=0)
         self.scroll_relative_mock.assert_called_once()
+
+    def test_interrupted_scroll_rejects_page_without_overlap(self) -> None:
+        page = fixture_frame("inventory.jpg", 167, 160)
+        moved = page.copy()
+        moved[241:912, 265:1310] = np.roll(page[241:912, 265:1310], 150, axis=0)
+        lost = InputFocusError("moved", hwnd=42, activate=False)
+        bag = HomeInventory(self.task)
+        self.task.recover_input_focus = Mock()
+        first, shared, skipped = (Cell(320, y, (key,)) for y, key in ((250, 300000), (400, 300001), (250, 300002)))
+        wanted = {300000, 300001, 300002}
+        # 中断后仍能看到上一页的物品才算连续；用户滚到更远处时不能把中间的物品当成 0。
+        for cells, interrupted, accepted in (
+            ([shared, skipped], True, True),
+            ([skipped], True, False),
+            ([skipped], False, True),
+        ):
+            with self.subTest(cells=len(cells), interrupted=interrupted):
+                self.scroll_relative_mock.reset_mock()
+                self.scroll_relative_mock.side_effect = lost if interrupted else None
+                self._replay_frames([moved])
+                stock: Counter[int] = Counter()
+                with (
+                    patch("src.home.inventory.grid", side_effect=[([first, shared], 8), (cells, 0)]),
+                    patch("src.home.inventory.recognize", side_effect=lambda _task, crops: ["10"] * len(crops)),
+                ):
+                    if accepted:
+                        bag._read_tab(33, page, set(wanted), stock)
+                        self.assertEqual(stock[300002], 10)
+                    else:
+                        with self.assertRaises(InputFocusError) as caught:
+                            bag._read_tab(33, page, set(wanted), stock)
+                        self.assertIs(caught.exception, lost)
+
+        # 装备按张累计，用户滚回已读过的页面会重复计数。
+        page1 = _paste_fixture("equip_slot1_p1.webp", 167, 160)
+        page2 = _paste_fixture("equip_slot1_p2_clamped.webp", 167, 160)
+        self.scroll_relative_mock.side_effect = lost
+        with patch("src.home.inventory.equip_scroll_ticks", side_effect=[8, 0]):
+            self._replay_frames([page2])
+            self.assertGreater(bag._read_equip_tab(1, page1)[50021], 0)
+        for landed in (page1, np.where(page1 > 0, 40, 0).astype(np.uint8)):
+            with (
+                patch("src.home.inventory.equip_scroll_ticks", side_effect=[8, 0]),
+                patch.object(bag, "_equipment_frame", return_value=landed),
+                self.assertRaises(InputFocusError),
+            ):
+                bag._read_equip_tab(1, page2)
+
+    def test_bounce_during_interrupted_scroll_is_not_the_end_of_the_list(self) -> None:
+        lost = InputFocusError("moved", hwnd=42, activate=False)
+        bag = HomeInventory(self.task)
+        self.task.recover_input_focus = Mock()
+        page = fixture_frame("inventory.jpg", 167, 160)
+        equipment = _paste_fixture("equip_slot1_p1.webp", 167, 160)
+
+        def bounced(image):
+            def read(*_args, **_kwargs):
+                bag._last_scroll_bounced = True
+                return image
+
+            return read
+
+        for reader, frame, method in (
+            (lambda: bag._read_tab(33, page, {300000, 999999}, Counter()), page, "_tab_frame"),
+            (lambda: bag._read_equip_tab(1, equipment), equipment, "_equipment_frame"),
+        ):
+            with self.subTest(method=method):
+                self.scroll_relative_mock.reset_mock()
+                # 用户在中断期间拉出的回弹不算到底，补滚一次后再确认。
+                self.scroll_relative_mock.side_effect = [lost, None]
+                with (
+                    patch.object(bag, method, side_effect=bounced(frame)),
+                    patch("src.home.inventory.recognize", return_value=["10"]),
+                ):
+                    reader()
+                self.assertEqual(self.scroll_relative_mock.call_count, 2)
 
     def test_home_inventory_confirms_boundary_on_elastic_bounce_and_retries_swallowed_wheel(self) -> None:
 
