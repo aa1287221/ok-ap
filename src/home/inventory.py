@@ -97,7 +97,7 @@ class HomeInventory:
             self._scroll_error = exc
 
     def _require_continuous(self, overlaps: bool) -> None:
-        """滚动中断后列表可能被用户移动。与上一页没有重叠时抛出原错误，避免漏计或重复累计。"""
+        """滚动中断后列表可能被用户移动。不能证明与上一页连续时抛出原错误，避免漏计或重复累计。"""
         if self._scroll_error is not None and not overlaps:
             raise self._scroll_error
 
@@ -364,13 +364,14 @@ class HomeInventory:
                 image = self._equipment_frame(slot, before_sample=before_sample)
                 continue
             misses = 0
+            # 相同装备会占满多行，外观重叠不能证明连续，中断后位置变了就停止。
+            self._require_continuous(False)
             rows = equip_rows(image)
+            if not rows:
+                return totals
             overlap_k = (
                 detect_overlap_rows(prev_image, prev_rows, image, rows) if prev_image is not None and prev_rows else 0
             )
-            self._require_continuous(overlap_k > 0)
-            if not rows:
-                return totals
             new_rows = rows[overlap_k:]
             for equip_id, count in match_equip_slot(image, slot, rows=new_rows).items():
                 totals[equip_id] += count

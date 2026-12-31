@@ -769,20 +769,21 @@ class ForgeAutomationTests(unittest.TestCase):
                             bag._read_tab(33, page, set(wanted), stock)
                         self.assertIs(caught.exception, lost)
 
-        # 装备按张累计，用户滚回已读过的页面会重复计数。
+        # 装备按张累计，相同装备会占满多行，外观重叠也不能证明连续，位置变了就停止。
         page1 = _paste_fixture("equip_slot1_p1.webp", 167, 160)
         page2 = _paste_fixture("equip_slot1_p2_clamped.webp", 167, 160)
         self.scroll_relative_mock.side_effect = lost
-        with patch("src.home.inventory.equip_scroll_ticks", side_effect=[8, 0]):
-            self._replay_frames([page2])
-            self.assertGreater(bag._read_equip_tab(1, page1)[50021], 0)
-        for landed in (page1, np.where(page1 > 0, 40, 0).astype(np.uint8)):
+        for start, landed in (
+            (page1, page2),
+            (page2, page1),
+            (page2, np.where(page1 > 0, 40, 0).astype(np.uint8)),
+        ):
             with (
                 patch("src.home.inventory.equip_scroll_ticks", side_effect=[8, 0]),
                 patch.object(bag, "_equipment_frame", return_value=landed),
                 self.assertRaises(InputFocusError),
             ):
-                bag._read_equip_tab(1, page2)
+                bag._read_equip_tab(1, start)
 
     def test_bounce_during_interrupted_scroll_is_not_the_end_of_the_list(self) -> None:
         lost = InputFocusError("moved", hwnd=42, activate=False)
